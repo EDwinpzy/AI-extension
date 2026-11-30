@@ -209,6 +209,7 @@ Prepare that model or another Ollama model locally before using the default. You
 - **Selection translation**: Select text to show the translation bubble automatically. Disable auto-selection translation under **Language & display** to use a click-to-translate chip instead.
 - **Whole-page translation**: Right-click the page and choose **Translate page**. Choose **Restore translation** to return to the original text.
 - **Automatic page translation**: Enabled for all sites by default, with `chatgpt.com` excluded initially. Turn it off or add exceptions under **Site rules**.
+- **Progressive rendering**: Streaming models paint each numbered line as it arrives; background batches wait for the first visible line instead of slowing it down.
 - **Display mode**: Whole-page translation supports bilingual comparison and translation-only modes.
 - **Settings**: Click the extension icon, or use **Translation settings** in the page context menu.
 

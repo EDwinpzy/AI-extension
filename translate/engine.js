@@ -38,6 +38,7 @@ const MAX_OUTPUT_TOKENS = 16384;
 const UPSTREAM_STATUS = [500, 502, 503, 504];
 const UPSTREAM_ATTEMPTS = 3;
 const UPSTREAM_PAUSE_MS = 700;
+const STREAM_PORT_NAME = 'translate-page-stream';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -1009,6 +1010,235 @@ async function callModel(messages, options) {
   throw lastError;
 }
 
+/* ------------------------------------------------------------- streaming */
+
+/*
+ * A batch is useful before the model has finished the whole batch. The first
+ * translated line is usually available in a couple of seconds, while waiting
+ * for forty lines can take tens of seconds. Only the numbered-line protocol is
+ * streamed here; the JSON/array fallbacks stay in parseTranslationOutput for
+ * the final response.
+ */
+function streamDeltaText(event) {
+  if (!event || typeof event !== 'object') return '';
+  const choice = Array.isArray(event.choices) ? event.choices[0] : null;
+  if (choice) {
+    const delta = choice.delta && typeof choice.delta === 'object' ? choice.delta : null;
+    const content = delta ? delta.content : null;
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((part) =>
+          typeof part === 'string'
+            ? part
+            : part && typeof part === 'object' && typeof part.text === 'string'
+              ? part.text
+              : ''
+        )
+        .join('');
+    }
+    if (choice.message && typeof choice.message.content === 'string') return choice.message.content;
+    if (typeof choice.text === 'string') return choice.text;
+  }
+  if (event.type === 'content_block_delta' && event.delta && typeof event.delta.text === 'string') {
+    return event.delta.text;
+  }
+  return typeof event.output_text === 'string' ? event.output_text : '';
+}
+
+/*
+ * Emits a numbered line when the next numbered line starts (or the stream
+ * ends). Waiting for that boundary keeps a wrapped translation intact instead
+ * of painting a half sentence that the model finishes on its next line.
+ */
+function createNumberedLineStream(count, onLine) {
+  let tail = '';
+  let current = null;
+  const emitCurrent = () => {
+    if (!current) return;
+    const text = current.parts.join(' ').trim();
+    if (text && text !== current.emitted) {
+      current.emitted = text;
+      try {
+        onLine(current.index, text);
+      } catch (error) {
+        /* A closed page port must not abort the model request. */
+      }
+    }
+    current = null;
+  };
+  const consume = (line) => {
+    const match = String(line || '').match(/^\s*\[\s*(\d{1,3})\s*\]\s*(.*)$/);
+    if (match) {
+      emitCurrent();
+      const index = parseInt(match[1], 10) - 1;
+      if (index < 0 || index >= count) return;
+      const rest = String(match[2] || '').trim();
+      current = { index, parts: rest ? [rest] : [], emitted: '' };
+      emitCurrent();
+      return;
+    }
+    if (current && String(line || '').trim()) current.parts.push(String(line).trim());
+  };
+  return {
+    push(text) {
+      tail += String(text || '');
+      let newline = tail.indexOf('\n');
+      while (newline >= 0) {
+        let line = tail.slice(0, newline);
+        tail = tail.slice(newline + 1);
+        if (line.endsWith('\r')) line = line.slice(0, -1);
+        consume(line);
+        newline = tail.indexOf('\n');
+      }
+    },
+    end() {
+      if (tail) {
+        const line = tail.endsWith('\r') ? tail.slice(0, -1) : tail;
+        tail = '';
+        consume(line);
+      }
+      emitCurrent();
+    },
+  };
+}
+
+/*
+ * One streaming attempt for OpenAI-compatible chat completions. Anything the
+ * route cannot stream, or a stream that dies part way through, is sent through
+ * callModel() by the caller so the existing retries and failover still apply.
+ */
+async function callModelStream(messages, options, onLine) {
+  const base = String(options.baseUrl || '').replace(/\/+$/, '');
+  if (!base) throw new Error('没有配置模型地址');
+  const dialect = dialectFor(options.dialect);
+  if (dialect !== DIALECT_CHAT) {
+    const error = new Error('这条接口不支持流式翻译');
+    error.code = 'stream-unsupported';
+    throw error;
+  }
+
+  const fixedHeaders = Object.assign(
+    { 'Content-Type': 'application/json' },
+    (await openCodeSessionHeaders(base)) || {}
+  );
+  const request = dialectRequest(
+    dialect,
+    base,
+    options.model,
+    messages,
+    options.apiKey,
+    options.disableThinking === true,
+    options.maxTokens
+  );
+  request.body.stream = true;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs || REQUEST_TIMEOUT_MS);
+  let response = null;
+  try {
+    response = await fetch(request.url, {
+      method: 'POST',
+      headers: Object.assign({}, fixedHeaders, request.headers),
+      body: JSON.stringify(request.body),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    clearTimeout(timer);
+    if (error && error.name === 'AbortError') {
+      throw new Error('请求超时（' + Math.round((options.timeoutMs || REQUEST_TIMEOUT_MS) / 1000) + ' 秒）');
+    }
+    throw new Error('无法连接模型：' + (error && error.message ? error.message : error));
+  }
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    clearTimeout(timer);
+    const reason = gatewayReason(text);
+    const error = new Error('模型返回 ' + response.status + (reason ? '：' + reason : '（没有给出原因）'));
+    error.code = 'stream-upstream';
+    throw error;
+  }
+
+  const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+  if (!response.body || contentType.indexOf('text/event-stream') === -1) {
+    const text = await response.text().catch(() => '');
+    clearTimeout(timer);
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch (error) {
+      const invalid = new Error('模型返回的不是 JSON：' + text.slice(0, 200));
+      invalid.code = 'stream-invalid';
+      throw invalid;
+    }
+    const content = extractContent(data);
+    if (!content) {
+      const empty = new Error('模型没有返回内容');
+      empty.code = 'stream-empty';
+      throw empty;
+    }
+    return content;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const numbered = createNumberedLineStream(options.count || 0, onLine);
+  let buffer = '';
+  let raw = '';
+  const consumeSseLine = (line) => {
+    const value = String(line || '').trim();
+    if (!value.startsWith('data:')) return;
+    const payload = value.slice(5).trim();
+    if (!payload || payload === '[DONE]') return;
+    let event = null;
+    try {
+      event = JSON.parse(payload);
+    } catch (error) {
+      return;
+    }
+    const delta = streamDeltaText(event);
+    if (!delta) return;
+    raw += delta;
+    numbered.push(delta);
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline = buffer.indexOf('\n');
+      while (newline >= 0) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        consumeSseLine(line);
+        newline = buffer.indexOf('\n');
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const line of buffer.split('\n')) consumeSseLine(line);
+    }
+  } catch (error) {
+    if (error && error.name === 'AbortError') {
+      throw new Error('请求超时（' + Math.round((options.timeoutMs || REQUEST_TIMEOUT_MS) / 1000) + ' 秒）');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    try {
+      reader.releaseLock();
+    } catch (error) {
+      /* already released */
+    }
+  }
+
+  numbered.end();
+  if (!raw.trim()) throw new Error('模型流式响应没有内容');
+  return raw;
+}
+
 /* ----------------------------------------------------------- orchestration */
 
 /*
@@ -1058,6 +1288,7 @@ async function translateTexts(texts, targetLang, purpose, options) {
   const budgets = options && Array.isArray(options.budgets) ? options.budgets : [];
   /* What a subtitle passage follows on from; ignored by every other purpose. */
   const context = options && typeof options.context === 'string' ? options.context : '';
+  const onPartial = options && typeof options.onPartial === 'function' ? options.onPartial : null;
   const results = new Array(texts.length);
   const pending = [];
   /* Merged once, used for both the prompt and the name-only shortcut. */
@@ -1129,7 +1360,7 @@ async function translateTexts(texts, targetLang, purpose, options) {
           context,
         });
         calls++;
-        const raw = await callModel(messages, {
+        const requestOptions = {
           baseUrl: model.baseUrl,
           apiKey: model.apiKey,
           model: model.model,
@@ -1137,7 +1368,34 @@ async function translateTexts(texts, targetLang, purpose, options) {
           disableThinking: settings.disableThinking !== false,
           timeoutMs: REQUEST_TIMEOUT_MS,
           maxTokens: estimateMaxTokens(payload, lang),
-        });
+        };
+        let raw;
+        if (onPartial) {
+          try {
+            raw = await callModelStream(
+              messages,
+              Object.assign({}, requestOptions, { count: payload.length }),
+              (position, translation) => {
+                const entry = batch[position];
+                if (!entry) return;
+                try {
+                  onPartial(entry.index, translation);
+                } catch (error) {
+                  /* the caller closed the page; the request can still finish */
+                }
+              }
+            );
+          } catch (streamError) {
+            /*
+             * Streaming is an accelerator, not a different transport. A route
+             * that refuses it, or a stream that dies after the first line,
+             * still gets the proven unary retry/failover path.
+             */
+            raw = await callModel(messages, requestOptions);
+          }
+        } else {
+          raw = await callModel(messages, requestOptions);
+        }
         const parsed = parseTranslationOutput(raw, payload.length);
         batch.forEach((entry, at) => {
           const value = parsed && typeof parsed[at] === 'string' ? parsed[at] : '';
@@ -1275,6 +1533,38 @@ async function handleTranslateBatch(message) {
     return { ok: true, translations: out.translations, calls: out.calls };
   } catch (error) {
     return { ok: false, error: String((error && error.message) || error) };
+  }
+}
+
+function postStream(port, payload) {
+  try {
+    port.postMessage(payload);
+  } catch (error) {
+    /* the tab went away while the model was still answering */
+  }
+}
+
+async function handleTranslateBatchStream(message, port) {
+  const texts = Array.isArray(message.texts) ? message.texts.map((text) => String(text ?? '')) : [];
+  if (texts.length === 0) {
+    postStream(port, { type: 'done', translations: [], calls: 0 });
+    return;
+  }
+  try {
+    const budgets = Array.isArray(message.budgets) ? message.budgets : [];
+    const out = await translateTexts(texts, message.targetLang, message.purpose, {
+      budgets,
+      context: typeof message.context === 'string' ? message.context : '',
+      onPartial(index, translation) {
+        postStream(port, {
+          type: 'partial',
+          translations: [{ index, text: String(translation || '') }],
+        });
+      },
+    });
+    postStream(port, { type: 'done', translations: out.translations, calls: out.calls });
+  } catch (error) {
+    postStream(port, { type: 'error', error: String((error && error.message) || error) });
   }
 }
 
@@ -1480,6 +1770,19 @@ async function handleListModels(request) {
 }
 
 self.__engineBeforeListener = true;
+chrome.runtime.onConnect.addListener((port) => {
+  if (!port || port.name !== STREAM_PORT_NAME) return;
+  let handled = false;
+  port.onMessage.addListener((message) => {
+    if (handled) return;
+    handled = true;
+    if (!message || message.type !== 'translate:batch-stream') {
+      postStream(port, { type: 'error', error: '未知的流式翻译请求' });
+      return;
+    }
+    handleTranslateBatchStream(message, port);
+  });
+});
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== 'object') return false;
 
