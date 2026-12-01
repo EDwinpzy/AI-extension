@@ -109,9 +109,35 @@ function startFixtureServer() {
         const text = match[2].trim();
         lines[index - 1] = '[' + index + '] ' + (translations.get(text) || ('译文' + index));
       }
+      const content = lines.filter(Boolean).join('\n');
+      if (payload.stream === true) {
+        const chunks = lines.filter(Boolean);
+        const delay = chunks.length > 12 ? 0 : 70;
+        response.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+        });
+        const send = (at) => {
+          if (at >= chunks.length) {
+            response.write('data: [DONE]\n\n');
+            response.end();
+            return;
+          }
+          response.write(
+            'data: ' +
+              JSON.stringify({ choices: [{ delta: { content: chunks[at] + '\n' } }] }) +
+              '\n\n'
+          );
+          if (delay) setTimeout(() => send(at + 1), delay);
+          else send(at + 1);
+        };
+        send(0);
+        return;
+      }
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       response.end(JSON.stringify({
-        choices: [{ message: { content: lines.filter(Boolean).join('\n') } }],
+        choices: [{ message: { content } }],
       }));
       return;
     }
@@ -120,7 +146,25 @@ function startFixtureServer() {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       response.end(`<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Format fixture</title></head>
+<head><meta charset="utf-8"><title>Format fixture</title>
+<script>
+  window.__translateMarks = [];
+  const seenMarks = new WeakSet();
+  const recordMarks = () => {
+    for (const element of document.querySelectorAll('[data-codex-translated]')) {
+      if (seenMarks.has(element)) continue;
+      seenMarks.add(element);
+      window.__translateMarks.push(performance.now());
+    }
+  };
+  new MutationObserver(recordMarks).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['data-codex-translated'],
+  });
+</script>
+</head>
 <body>
   <p id="spaced">  Alpha   beta  </p>
   <p id="lines">First line<br>Second line</p>
@@ -296,7 +340,8 @@ test('page translation keeps original spaces and line breaks', {
             document.getElementById('spaced').hasAttribute('data-codex-translated') &&
             lines.textContent.includes('第一行') &&
             lines.textContent.includes('第二行') &&
-            document.getElementById('pre').textContent.includes('第一行')
+            document.getElementById('pre').textContent.includes('第一行') &&
+            document.getElementById('inline').textContent.includes('你好')
           ) break;
           await sleep(100);
         }
@@ -316,6 +361,7 @@ test('page translation keeps original spaces and line breaks', {
           preText: pre.textContent,
           inlineText: inline.textContent,
           strongText: inline.querySelector('strong').textContent,
+          marks: Array.isArray(window.__translateMarks) ? window.__translateMarks.slice() : [],
         };
       })()`,
       awaitPromise: true,
@@ -336,6 +382,11 @@ test('page translation keeps original spaces and line breaks', {
     assert.equal(value.preText, '  第一行\n  第二行  ', 'pre-wrap line breaks changed');
     assert.equal(value.inlineText, '你好 世界 今天 ', 'inline block trailing space was lost');
     assert.equal(value.strongText, '', 'replaced inline text was left behind');
+    assert.ok(value.marks.length >= 3, 'streamed translations did not mark every block');
+    assert.ok(
+      value.marks[value.marks.length - 1] - value.marks[0] >= 100,
+      'translations were painted only after the whole batch arrived'
+    );
 
     const restored = await worker.send('Runtime.evaluate', {
       expression: `(async () => {

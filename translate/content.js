@@ -422,6 +422,9 @@
   const START_MIN_MS = 150;
   const START_QUIET_MS = 200;
   const START_MAX_MS = 600;
+  const STREAM_PORT_NAME = 'translate-page-stream';
+  const STREAM_TIMEOUT_MS = 180000;
+  const activeStreamPorts = new Set();
 
   /*
    * A video player's caption layer belongs to the subtitle feature, which
@@ -1290,7 +1293,10 @@
       unit.element.setAttribute(MARK, currentMode());
       unit.element.setAttribute(MARK_HASH, String(textHash(ownText(unit.element))));
     } else rememberRuns(unit);
-    translatedUnits.push(unit);
+    if (!unit.registered) {
+      translatedUnits.push(unit);
+      unit.registered = true;
+    }
     if (translatedUnits.length > 4000) translatedUnits.splice(0, 1000);
     unit.translation = translation;
     measure(unit);
@@ -1313,6 +1319,14 @@
 
   function restorePage() {
     if (pageRun) pageRun.cancelled = true;
+    for (const port of activeStreamPorts) {
+      try {
+        port.disconnect();
+      } catch (error) {
+        /* already closed */
+      }
+    }
+    activeStreamPorts.clear();
     document.querySelectorAll('[' + MARK + ']').forEach((element) => {
       element.removeAttribute(MARK);
       element.removeAttribute(MARK_HASH);
@@ -1350,6 +1364,90 @@
       throw new Error((response && response.error) || '翻译失败');
     }
     return response.translations || [];
+  }
+
+  /*
+   * Page translation uses a port rather than sendMessage: the worker can push
+   * each completed numbered line while the rest of the batch is still being
+   * generated. The promise settles with the full array at the end, so the
+   * caller keeps its existing progress and error handling.
+   */
+  function translateUnitBatchStreaming(units, onPartial) {
+    return new Promise((resolve, reject) => {
+      let port = null;
+      try {
+        port = chrome.runtime.connect({ name: STREAM_PORT_NAME });
+      } catch (error) {
+        reject(error);
+        return;
+      }
+
+      activeStreamPorts.add(port);
+      let settled = false;
+      let timer = null;
+      const finish = (callback, value) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        activeStreamPorts.delete(port);
+        try {
+          port.disconnect();
+        } catch (error) {
+          /* the worker may already have closed the port */
+        }
+        callback(value);
+      };
+
+      timer = setTimeout(() => {
+        finish(reject, new Error('翻译超时'));
+      }, STREAM_TIMEOUT_MS);
+
+      port.onMessage.addListener((message) => {
+        if (!message || typeof message !== 'object') return;
+        if (message.type === 'partial' && Array.isArray(message.translations)) {
+          for (const item of message.translations) {
+            const position = Number(item && item.index);
+            const unit = Number.isInteger(position) ? units[position] : null;
+            if (!unit || typeof item.text !== 'string' || !item.text.trim()) continue;
+            try {
+              onPartial(position, item.text);
+            } catch (error) {
+              /* a detached unit must not stop the rest of the page */
+            }
+          }
+          return;
+        }
+        if (message.type === 'done') {
+          finish(resolve, Array.isArray(message.translations) ? message.translations : []);
+          return;
+        }
+        if (message.type === 'error') {
+          finish(reject, new Error(message.error || '翻译失败'));
+        }
+      });
+
+      port.onDisconnect.addListener(() => {
+        if (settled) return;
+        let reason = '翻译连接已断开';
+        try {
+          if (chrome.runtime.lastError && chrome.runtime.lastError.message) {
+            reason = chrome.runtime.lastError.message;
+          }
+        } catch (error) {
+          /* lastError is not readable after the context is gone */
+        }
+        finish(reject, new Error(reason));
+      });
+
+      try {
+        port.postMessage({
+          type: 'translate:batch-stream',
+          texts: units.map((unit) => unit.text),
+        });
+      } catch (error) {
+        finish(reject, error);
+      }
+    });
   }
 
   async function runPageTranslation(options) {
@@ -1397,31 +1495,74 @@
       for (let index = from; index < ordered.length; index += BATCH_UNITS) {
         slices.push(ordered.slice(index, index + BATCH_UNITS));
       }
-      let cursor = 0;
       let failed = 0;
       let firstError = null;
-      const worker = async () => {
-        while (cursor < slices.length && !run.cancelled) {
-          const slice = slices[cursor++];
-          let translations;
+      const applyForPage = (unit, translation) => {
+        if (!unit || !translation || !translation.trim()) return;
+        applyTranslation(unit, translation);
+        if (unit.pageCounted) return;
+        unit.pageCounted = true;
+        run.done = Math.min(run.done + 1, ordered.length);
+        if (!quiet) renderProgress(run.done, ordered.length);
+      };
+
+      const runSlice = async (slice, onFirstLine) => {
+        let translations;
+        try {
+          translations = await translateUnitBatchStreaming(slice, (position, text) => {
+            if (run.cancelled) return;
+            applyForPage(slice[position], text);
+            if (onFirstLine) onFirstLine();
+          });
+        } catch (error) {
+          if (run.cancelled) return false;
+          /* A stream can fail after its first line; the unary path retries. */
           try {
             translations = await translateUnitBatch(slice);
-          } catch (error) {
+          } catch (fallbackError) {
             failed++;
-            if (!firstError) firstError = error;
-            continue;
+            if (!firstError) firstError = fallbackError;
+            return false;
           }
-          if (run.cancelled) return;
-          slice.forEach((unit, position) => applyTranslation(unit, translations[position]));
-          /* Batches land out of order, so the count only ever grows. */
-          run.done = Math.min(run.done + slice.length, ordered.length);
-          if (!quiet) renderProgress(run.done, ordered.length);
         }
+        if (run.cancelled) return false;
+        slice.forEach((unit, position) => applyForPage(unit, translations[position]));
+        return true;
       };
-      const workers = [];
-      const crew = Math.min(BATCH_PARALLEL, slices.length);
-      for (let index = 0; index < crew; index++) workers.push(worker());
-      await Promise.all(workers);
+
+      /*
+       * The first slice is the screen the reader is looking at, and a local
+       * model has a fixed amount of compute. Starting four full-page batches
+       * at once made that first slice share the model with a 40-unit batch,
+       * so its first line arrived several seconds later. Hold the background
+       * work back until the first line has landed, then let it run in parallel.
+       */
+      let background = Promise.resolve();
+      let backgroundStarted = false;
+      const startBackground = () => {
+        if (backgroundStarted || run.cancelled) return;
+        backgroundStarted = true;
+        const remaining = slices.slice(1);
+        if (!remaining.length) return;
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < remaining.length && !run.cancelled) {
+            await runSlice(remaining[cursor++]);
+          }
+        };
+        const workers = [];
+        const crew = Math.min(BATCH_PARALLEL, remaining.length);
+        for (let index = 0; index < crew; index++) workers.push(worker());
+        background = Promise.all(workers);
+      };
+
+      if (slices.length) {
+        await runSlice(slices[0], () => {
+          startBackground();
+        });
+      }
+      startBackground();
+      await background;
       /* One unlucky batch must not blank the rest of the page. */
       if (failed === slices.length) throw firstError;
       if (!run.cancelled) await shortenOverflowing(run);
