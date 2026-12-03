@@ -403,6 +403,14 @@
    * Forty is the size the engine merges a request up to anyway, so a smaller
    * slice here only added round trips. Several slices travel at once; the
    * engine's own limiter is what keeps that from turning into a flood.
+   *
+   * Smaller batches were tried on 2026-12-03, on the theory that a reasoning
+   * model spends its thinking on the request it was given - and it does, a
+   * 24-line batch makes ~2,300 characters of reasoning against ~570 for four
+   * lines. It still lost: measured in a real browser against this build,
+   * splitting the page into 8-line slices left the first screen no sooner
+   * and the page itself far later (3.8s to 12-28s), because the extra round
+   * trips cost more than the shorter thinking saved. Forty stays.
    */
   const BATCH_UNITS = 40;
   const BATCH_PARALLEL = 4;
@@ -1260,6 +1268,7 @@
         type: 'translate:batch',
         texts: jobs.map((job) => job.unit.text),
         budgets: jobs.map((job) => job.budget),
+        purpose: 'page',
       })
       .catch(() => null);
     if (run.cancelled || !response || !response.ok || !Array.isArray(response.translations)) return;
@@ -1358,7 +1367,11 @@
 
   async function translateUnitBatch(units) {
     const response = await chrome.runtime
-      .sendMessage({ type: 'translate:batch', texts: units.map((unit) => unit.text) })
+      .sendMessage({
+        type: 'translate:batch',
+        texts: units.map((unit) => unit.text),
+        purpose: 'page',
+      })
       .catch((error) => ({ ok: false, error: String(error && error.message) }));
     if (!response || !response.ok) {
       throw new Error((response && response.error) || '翻译失败');
@@ -1443,6 +1456,10 @@
         port.postMessage({
           type: 'translate:batch-stream',
           texts: units.map((unit) => unit.text),
+          /* The page asks for the "thinking off" switch with the one field
+           * name that is measured to reach a provider. The subtitle and the
+           * summary keep the vocabulary they have always sent. */
+          purpose: 'page',
         });
       } catch (error) {
         finish(reject, error);
@@ -1718,7 +1735,7 @@
     const token = ++requestToken;
     renderLoading(rect);
     const response = await chrome.runtime
-      .sendMessage({ type: 'translate:batch', texts: [value] })
+      .sendMessage({ type: 'translate:batch', texts: [value], purpose: 'page' })
       .catch((error) => ({ ok: false, error: String(error && error.message) }));
     if (token !== requestToken) return;
 

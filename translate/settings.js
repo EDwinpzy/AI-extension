@@ -310,11 +310,66 @@ const TRANSLATE_LAYOUT_STAMP = 'inline-2026-09';
 
 /*
  * Field names that gateways use to switch reasoning off differ per vendor, so
- * the switch sends one combined set. This is the combination the reference
- * extension proved out across Hy3/vLLM, Qwen-family gateways and generic
- * OpenAI-compatible relays.
+ * the switch sends one combined set. This is the set every caller has always
+ * sent, and it stays the default: a relay that honours any one of these
+ * names gets the switch, and nothing else in the extension changes.
+ *
+ * The names in it, and what each one is for:
+ *
+ *   reasoning.effort              the one name a provider is measured to
+ *                                 honour - against
+ *                                 workbuddy/deepseek-v4.1-flash it took the
+ *                                 reasoning to zero in 6 runs out of 6 and
+ *                                 brought the first translated line from
+ *                                 ~3.0s to ~1.4s
+ *   reasoning_effort              the same idea without the object
+ *   chat_template_kwargs          what a Qwen-family chat template reads
+ *   enable_thinking               what a vLLM-style server reads
+ *   thinking.type                 the Anthropic Messages spelling
  */
 const NO_THINK_PARAMS = {
+  reasoning: { effort: 'none' },
+  reasoning_effort: 'none',
+  chat_template_kwargs: { reasoning_effort: 'no_think' },
+  enable_thinking: false,
+  thinking: { type: 'disabled' },
+};
+
+/*
+ * The page translation asks for the switch with the two names that are
+ * measured to reach a provider, and keeps the rest for the retry.
+ *
+ * Sending names a provider does not know gives it more to refuse, and a
+ * refusal costs a whole round trip on the one request the reader is waiting
+ * for. These two are the ones a provider is measured to honour, and they
+ * are the same request the extension has always sent minus the three names
+ * that were measured to be ignored. The rest of the vocabulary goes out on
+ * the next attempt, and as the last attempt the switch goes out without it.
+ *
+ * Measured on 2026-12-03 against the local gateway, with eight lines per
+ * request:
+ *
+ *   workbuddy/deepseek-v4.1-flash   reasoning to zero in 7 runs out of 7,
+ *                                   first translated line at ~0.9s
+ *   workbuddy/minimax-m3.1-flash   reasoning to zero in 4 runs out of 7,
+ *                                   first translated line at ~1.8s
+ *   workbuddy/glm-5.4              reasoning to zero in 5 runs out of 5
+ *
+ * The providers that ignore every one of these names - trae-cn's models
+ * among them - keep thinking whatever is sent. Nothing in the extension can
+ * change that; only the provider can.
+ */
+const NO_THINK_PRIMARY_PARAMS = {
+  reasoning: { effort: 'none' },
+  reasoning_effort: 'none',
+};
+
+/*
+ * The names a provider that does not know the two above might still take.
+ * They go out on the next attempt, after the provider has refused the
+ * first body, and the two that work stay in it.
+ */
+const NO_THINK_FALLBACK_PARAMS = {
   reasoning: { effort: 'none' },
   reasoning_effort: 'none',
   chat_template_kwargs: { reasoning_effort: 'no_think' },

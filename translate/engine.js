@@ -620,7 +620,7 @@ function splitMessages(messages) {
   return { system: system.join('\n\n'), turns };
 }
 
-function dialectRequest(dialect, base, model, messages, apiKey, disableThinking, maxTokens) {
+function dialectRequest(dialect, base, model, messages, apiKey, disableThinking, maxTokens, thinkParams) {
   const auth = {};
   if (apiKey) auth.Authorization = 'Bearer ' + apiKey;
 
@@ -648,7 +648,7 @@ function dialectRequest(dialect, base, model, messages, apiKey, disableThinking,
   }
 
   const body = { model, messages, temperature: 0.1, stream: false, max_tokens: maxTokens };
-  if (disableThinking) Object.assign(body, NO_THINK_PARAMS);
+  if (disableThinking) Object.assign(body, thinkParams || NO_THINK_PARAMS);
   return { url: base + '/chat/completions', headers: auth, body };
 }
 
@@ -816,8 +816,17 @@ async function callModel(messages, options) {
   /* One route, the configured one, for every attempt this call makes. */
   const dialect = dialectFor(options.dialect);
 
-  const send = async (disableThinking, maxTokens) => {
-    const request = dialectRequest(dialect, base, options.model, messages, options.apiKey, disableThinking, maxTokens);
+  const send = async (disableThinking, maxTokens, thinkParams) => {
+    const request = dialectRequest(
+      dialect,
+      base,
+      options.model,
+      messages,
+      options.apiKey,
+      disableThinking,
+      maxTokens,
+      thinkParams
+    );
     const headers = Object.assign({}, fixedHeaders, request.headers);
 
     let response = null;
@@ -952,7 +961,11 @@ async function callModel(messages, options) {
    *               request without them, because they are what the gateway or
    *               the model objected to.
    */
-  const queue = [{ disableThinking: options.disableThinking === true, maxTokens: options.maxTokens }];
+  const queue = [{
+    disableThinking: options.disableThinking === true,
+    maxTokens: options.maxTokens,
+    thinkParams: options.thinkParams || null,
+  }];
   const tried = new Set();
   const notes = [];
   const note = (value) => {
@@ -962,12 +975,17 @@ async function callModel(messages, options) {
 
   while (queue.length && tried.size < MAX_ATTEMPTS) {
     const attempt = queue.shift();
-    const key = (attempt.disableThinking ? 'on' : 'off') + ':' + attempt.maxTokens;
+    const key =
+      (attempt.disableThinking ? 'on' : 'off') +
+      ':' +
+      attempt.maxTokens +
+      ':' +
+      (attempt.thinkParams ? 'alt' : 'std');
     if (tried.has(key)) continue;
     tried.add(key);
 
     try {
-      return await send(attempt.disableThinking, attempt.maxTokens);
+      return await send(attempt.disableThinking, attempt.maxTokens, attempt.thinkParams);
     } catch (error) {
       lastError = error;
       const reason = error && error.retryReason;
@@ -980,6 +998,20 @@ async function callModel(messages, options) {
          * sentence that says the retries happened.
          */
         note('上游短暂不可用，已重试 ' + error.upstreamRefusals + ' 次');
+      } else if (reason === 'flags' && attempt.disableThinking && !attempt.thinkParams) {
+        /*
+         * The provider refused the request because of the "thinking off"
+         * field. Some of them only know the older vocabulary, so the same
+         * request goes out again with the other field names before the switch
+         * is given up on entirely.
+         */
+        note('模型不接受该参数，换一种写法重试');
+        queue.push({
+          disableThinking: true,
+          maxTokens: attempt.maxTokens,
+          thinkParams: NO_THINK_FALLBACK_PARAMS,
+        });
+        queue.push({ disableThinking: false, maxTokens: Math.max(attempt.maxTokens, 1024) });
       } else if (reason === 'truncated' && attempt.maxTokens < MAX_OUTPUT_TOKENS) {
         const bigger = Math.min(Math.max(attempt.maxTokens * 4, 2048), MAX_OUTPUT_TOKENS);
         if (attempt.disableThinking && error.reasoningTokens > 0) {
@@ -990,18 +1022,26 @@ async function callModel(messages, options) {
            * switch the model already ignored.
            */
           note('模型忽略了关闭思考，已加大输出上限重试');
-          queue.push({ disableThinking: false, maxTokens: bigger });
+          queue.push({ disableThinking: false, maxTokens: bigger, thinkParams: null });
         } else {
           note('已加大输出上限重试');
-          queue.push({ disableThinking: attempt.disableThinking, maxTokens: bigger });
+          queue.push({
+            disableThinking: attempt.disableThinking,
+            maxTokens: bigger,
+            thinkParams: attempt.thinkParams,
+          });
           if (attempt.disableThinking) {
             note('已去掉关闭思考的参数重试');
-            queue.push({ disableThinking: false, maxTokens: bigger });
+            queue.push({ disableThinking: false, maxTokens: bigger, thinkParams: null });
           }
         }
       } else if (attempt.disableThinking) {
         note('已去掉关闭思考的参数重试');
-        queue.push({ disableThinking: false, maxTokens: Math.max(attempt.maxTokens, 1024) });
+        queue.push({
+          disableThinking: false,
+          maxTokens: Math.max(attempt.maxTokens, 1024),
+          thinkParams: null,
+        });
       }
     }
   }
@@ -1129,7 +1169,8 @@ async function callModelStream(messages, options, onLine) {
     messages,
     options.apiKey,
     options.disableThinking === true,
-    options.maxTokens
+    options.maxTokens,
+    options.thinkParams
   );
   request.body.stream = true;
 
@@ -1369,6 +1410,15 @@ async function translateTexts(texts, targetLang, purpose, options) {
           timeoutMs: REQUEST_TIMEOUT_MS,
           maxTokens: estimateMaxTokens(payload, lang),
         };
+        /*
+         * Only the page translation asks for the switch with the field names
+         * that are measured to reach a provider. The subtitle, the summary
+         * and the bookmark classifier keep the vocabulary they have always
+         * sent, so nothing outside the page changes.
+         */
+        if (purpose === 'page') {
+          requestOptions.thinkParams = NO_THINK_PRIMARY_PARAMS;
+        }
         let raw;
         if (onPartial) {
           try {
