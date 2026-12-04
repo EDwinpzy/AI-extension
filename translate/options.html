@@ -19,6 +19,8 @@
     <button class="item" data-pane="bookmarks"><span class="ico" data-icon="bookmark"></span>书签整理</button>
     <div class="group">外观</div>
     <button class="item" data-pane="darkmode"><span class="ico" data-icon="moon"></span>暗色模式</button>
+    <div class="group">同步</div>
+    <button class="item" data-pane="sync"><span class="ico" data-icon="cloud"></span>云端同步</button>
   </nav>
 
   <main class="pane">
@@ -256,6 +258,31 @@
       <p class="bm-meta bm-log" id="bmLastAutoClassify" hidden></p>
       <p class="bm-meta bm-log" id="bmLastAutoRename" hidden></p>
       <p class="bm-meta bm-log" id="bmLastAutoDedupe" hidden></p>
+    </section>
+
+    <section class="view" id="view-sync" hidden>
+      <h1>云端同步</h1>
+      <p class="desc">把设置同步到你的浏览器账号，换电脑或重装浏览器后自动取回。同步的是翻译、字幕、术语表、书签整理和暗色模式的设置，不含翻译缓存与运行记录。</p>
+
+      <div class="row toggle-row">
+        <div class="label"><b>开启云端同步</b></div>
+        <button id="syncEnabled" class="switch" role="switch" aria-checked="false"><i></i></button>
+      </div>
+
+      <div class="row toggle-row">
+        <div class="label">
+          <b>同时同步 API Key</b>
+          <span class="hint">关闭后，模型里的 API Key 不会上传；取回时保留本机已有的 Key。</span>
+        </div>
+        <button id="syncKeys" class="switch" role="switch" aria-checked="true"><i></i></button>
+      </div>
+
+      <div class="btnrow">
+        <button id="syncNow" class="btn ghost">立即同步</button>
+      </div>
+
+      <p class="result" id="syncResult" hidden></p>
+      <ul class="sync-status" id="syncStatus"></ul>
     </section>
   </main>
 </div>

@@ -28,5 +28,9 @@ importScripts(
   'bookmarks/lib/classifier.js',
   'bookmarks/worker.js',
   'darkling/js/background.js',
-  'darkling/glue.js'
+  'darkling/glue.js',
+  /* Last: it watches what the modules above write, and tells them to pick up
+   * a configuration that arrived from another device. */
+  'sync/config-sync.js',
+  'sync/sync-service.js'
 );

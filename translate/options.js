@@ -1027,6 +1027,115 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') renderDarkling().catch(() => {});
 });
 
+/* ------------------------------------------------------------ cloud sync */
+
+/*
+ * The sync state lives in the service worker, so every read and write here is
+ * a message. Nothing on this page writes to storage.sync directly.
+ */
+
+function paintSyncSwitch(id, on) {
+  const button = $(id);
+  button.classList.toggle('on', Boolean(on));
+  button.setAttribute('aria-checked', String(Boolean(on)));
+}
+
+function syncReplyText(reply) {
+  if (!reply) return '同步服务没有响应';
+  if (reply.ok === false) return reply.error || '同步失败';
+  if (reply.action === 'off') return '云端同步已关闭';
+  if (reply.action === 'push') return '已上传到云端';
+  if (reply.action === 'apply') return '已从云端取回并应用';
+  if (reply.action === 'ignore') return '云端与本机一致，无需处理';
+  if (reply.action === 'skip') return '本机配置没有变化';
+  if (reply.action === 'empty') return '云端配置里没有可应用的内容';
+  return '同步完成';
+}
+
+function showSyncResult(text, bad) {
+  const result = $('syncResult');
+  result.hidden = false;
+  result.textContent = text;
+  result.classList.toggle('bad', Boolean(bad));
+}
+
+function renderSyncStatus(lines) {
+  const list = $('syncStatus');
+  list.textContent = '';
+  (lines || []).forEach((line) => {
+    const item = document.createElement('li');
+    item.textContent = line;
+    list.appendChild(item);
+  });
+}
+
+async function renderSync() {
+  const reply = await send({ type: 'config-sync:status' }).catch(() => null);
+  if (!reply || !reply.state) {
+    paintSyncSwitch('syncEnabled', false);
+    renderSyncStatus([]);
+    return;
+  }
+  paintSyncSwitch('syncEnabled', reply.state.enabled);
+  paintSyncSwitch('syncKeys', reply.state.includeKeys !== false);
+  renderSyncStatus(reply.lines);
+}
+
+$('syncEnabled').addEventListener('click', async () => {
+  const next = !$('syncEnabled').classList.contains('on');
+  paintSyncSwitch('syncEnabled', next);
+  const reply = await send({ type: next ? 'config-sync:enable' : 'config-sync:disable' }).catch(() => null);
+  showSyncResult(syncReplyText(reply), !reply || reply.ok === false);
+  await renderSync();
+});
+
+$('syncKeys').addEventListener('click', async () => {
+  const next = !$('syncKeys').classList.contains('on');
+  paintSyncSwitch('syncKeys', next);
+  /* The switch only matters while sync is on; otherwise it is just remembered
+   * for the moment it is turned on. */
+  const reply = await send({ type: 'config-sync:enable', options: { includeKeys: next } }).catch(() => null);
+  if (reply && reply.action === 'off') {
+    await send({ type: 'config-sync:disable' }).catch(() => null);
+    showSyncResult(next ? '已记住：开启同步时一起上传 API Key' : '已记住：开启同步时不上传 API Key');
+  } else {
+    showSyncResult(syncReplyText(reply), !reply || reply.ok === false);
+  }
+  await renderSync();
+});
+
+$('syncNow').addEventListener('click', async () => {
+  const button = $('syncNow');
+  button.disabled = true;
+  const reply = await send({ type: 'config-sync:now' }).catch(() => null);
+  button.disabled = false;
+  showSyncResult(syncReplyText(reply), !reply || reply.ok === false);
+  await renderSync();
+});
+
+/*
+ * A configuration that arrived from another device changes what this page
+ * shows, so the views are painted again from storage. The worker announces
+ * that by writing configSyncSignal. Watching the configuration keys instead
+ * would also fire for the values this page has just saved, and repainting
+ * mid-edit would throw away what the user is typing.
+ */
+async function repaintFromStorage() {
+  state = await readTranslateSettings();
+  renderModels();
+  renderDisplay();
+  renderGlossary();
+  renderSubtitle();
+  renderSiteList('blockedSites', 'blockedSiteCount', 'blockedSites');
+  await renderDarkling();
+  await renderSync();
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.configSyncSignal) return;
+  repaintFromStorage().catch(() => {});
+});
+
 /* ------------------------------------------------------------------ init */
 
 async function init() {
@@ -1037,6 +1146,7 @@ async function init() {
   renderSubtitle();
   renderSiteList('blockedSites', 'blockedSiteCount', 'blockedSites');
   renderDarkling();
+  renderSync();
 }
 
 init().catch((error) => {
