@@ -3789,7 +3789,7 @@
         // FIX: Must NOT be async! Return false synchronously for non-popup messages
         function E(D, h, z) {
             // FIX: Only handle specific popup actions, pass through to other handlers for unknown actions
-            const handledActions = ["isEnabled", "isBlacklist", "disable", "enable", "toggle", "addToBlacklist", "removeFromBlacklist", "toggleBlacklist"];
+            const handledActions = ["isEnabled", "isBlacklist", "disable", "enable", "toggle", "addToBlacklist", "removeFromBlacklist", "toggleBlacklist", "reload"];
             const action = D?.action;
             
             if (!handledActions.includes(action)) {
@@ -3825,6 +3825,10 @@
                     const tabUrl = D.url || await I();
                     if (tabUrl) if ((0, A.isBlacklist)(tabUrl)) (0, A.removeBlacklist)(tabUrl); else (0, A.addBlacklist)(tabUrl);
                     z(true);
+                } else if (action === "reload") {
+                    // Another module wrote enabled / blacklist straight to storage; take the
+                    // stored values as the truth and answer with what the engine now holds.
+                    z(await (0, A.reload)());
                 }
             })();
             return true; // Will send async response
@@ -3874,6 +3878,9 @@
             if ((0, A.isBlacklist)(url)) (0, A.removeBlacklist)(url); else (0, A.addBlacklist)(url);
             return true;
         };
+        // Same reason as above: the config sync lives in the same worker and has to be able to
+        // hand the engine the values it just wrote to storage.
+        self.__darklingReload = async () => (0, A.reload)();
     }, {
         Ti: 1,
         hq: 60,
@@ -7940,6 +7947,28 @@
                 ids: D.map((D => D.id))
             });
         }
+        /*
+         * Re-read enabled / blacklist from storage and bring the open tabs in line.
+         *
+         * L() hands back the promise the first init left behind, so nothing else in this
+         * bundle can pick up a change written straight to storage.local by another module
+         * (the cloud config sync does exactly that). Without this, the next engine action
+         * would write the stale in-memory copy back over it.
+         */
+        async function reload() {
+            const wasEnabled = Boolean(X && X.enabled);
+            const stored = await chrome.storage.local.get([ "enabled", "blacklist" ]);
+            X = l.default.defaults(stored || {}, E);
+            X.blacklistIndex = (0, Z.indexSiteListConfig)(X.blacklist.join("\n"));
+            if (X.enabled && !wasEnabled) {
+                await M();
+                await w();
+            } else if (!X.enabled && wasEnabled) {
+                await J();
+                await S();
+            }
+            return X.enabled;
+        }
         async function T() {
             console.log('[Darkling init] Starting initialization...');
             // FIX: Load enabled state BEFORE registering content scripts
@@ -7961,7 +7990,7 @@
             // FIX: Removed onMessage.addListener(s) here - it's now registered at startup for immediate availability
         }
         z.isEnabled = P, z.isBlacklist = x, z.addBlacklist = a, z.removeBlacklist = d, z.disable = H,
-        z.enable = K, z.injectAllTabs = c, z.init = T;
+        z.enable = K, z.injectAllTabs = c, z.init = T, z.reload = reload;
         // FIX: Export the message handler s so it can be registered at startup
         z.getStyleHandler = s;
         console.log('[Darkling Module 60] Exporting getStyleHandler, type:', typeof s);

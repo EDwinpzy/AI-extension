@@ -19,6 +19,9 @@
     <button class="item" data-pane="bookmarks"><span class="ico" data-icon="bookmark"></span>书签整理</button>
     <div class="group">外观</div>
     <button class="item" data-pane="darkmode"><span class="ico" data-icon="moon"></span>暗色模式</button>
+    <div class="group">同步</div>
+    <button class="item" data-pane="sync"><span class="ico" data-icon="cloud"></span>云端同步</button>
+    <button class="item" data-pane="update"><span class="ico" data-icon="download"></span>版本更新</button>
   </nav>
 
   <main class="pane">
@@ -257,6 +260,56 @@
       <p class="bm-meta bm-log" id="bmLastAutoRename" hidden></p>
       <p class="bm-meta bm-log" id="bmLastAutoDedupe" hidden></p>
     </section>
+
+    <section class="view" id="view-sync" hidden>
+      <h1>云端同步</h1>
+      <p class="desc">把设置同步到你的浏览器账号，换电脑或重装浏览器后自动取回。同步的是翻译、字幕、术语表、书签整理和暗色模式的设置，不含翻译缓存与运行记录。</p>
+
+      <div class="row toggle-row">
+        <div class="label"><b>开启云端同步</b></div>
+        <button id="syncEnabled" class="switch" role="switch" aria-checked="false"><i></i></button>
+      </div>
+
+      <div class="row toggle-row">
+        <div class="label">
+          <b>同时同步 API Key</b>
+          <span class="hint">关闭后，模型里的 API Key 不会上传；取回时保留本机已有的 Key。</span>
+        </div>
+        <button id="syncKeys" class="switch" role="switch" aria-checked="true"><i></i></button>
+      </div>
+
+      <div class="btnrow">
+        <button id="syncNow" class="btn ghost">立即同步</button>
+      </div>
+
+      <p class="result" id="syncResult" hidden></p>
+      <ul class="sync-status" id="syncStatus"></ul>
+    </section>
+
+    <section class="view" id="view-update" hidden>
+      <h1>版本更新</h1>
+      <p class="desc">后台定时检查 GitHub 上有没有新版本，发现后提醒一次。下载完成后需要你在扩展管理页手动加载新文件夹——浏览器不会自动替换以「加载已解压」方式安装的扩展。</p>
+
+      <div class="row toggle-row">
+        <div class="label"><b>自动检查更新</b></div>
+        <button id="updateEnabled" class="switch" role="switch" aria-checked="true"><i></i></button>
+      </div>
+
+      <div class="row">
+        <div class="label"><b>当前版本</b></div>
+        <span class="tag" id="updateCurrent">—</span>
+      </div>
+
+      <div class="btnrow">
+        <button id="updateCheck" class="btn ghost">立即检查</button>
+        <button id="updateDownload" class="btn primary" hidden>下载新版本</button>
+        <button id="updateDismiss" class="btn ghost" hidden>忽略这个版本</button>
+      </div>
+
+      <p class="result" id="updateResult" hidden></p>
+      <ul class="sync-status" id="updateStatus"></ul>
+      <pre class="update-notes" id="updateNotes" hidden></pre>
+    </section>
   </main>
 </div>
 
@@ -313,6 +366,7 @@
 </div>
 
 <script src="settings.js"></script>
+<script src="../update/update-rules.js"></script>
 <script src="options.js"></script>
 <script src="../bookmarks/panel.js"></script>
 </body>

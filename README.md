@@ -31,6 +31,8 @@ AI-extension 是一个可直接加载的 Manifest V3 浏览器扩展，把 AI �
 - **网页摘要**：从当前页面提取正文，通过右键菜单生成结构化摘要。
 - **书签整理**：读取网页实际渲染内容后进行 AI 分类；支持按收藏栏现有文件夹归类、精简标题、重复检测、自定义整理要求和应用前预览。自动整理默认关闭。
 - **暗色模式**：内置 Darkling 引擎，支持右键菜单、黑名单和 `Alt+Shift+D` 快捷键；默认关闭。
+- **云端同步**：把设置同步到浏览器账号，换电脑或重装后自动取回；API Key 可选择是否一起上传。默认关闭。
+- **自动更新**：后台定时检查 GitHub Releases，发现新版本提醒一次并可一键下载，下载后自动校验 SHA-256。默认开启。
 
 ### 快速开始
 
@@ -98,11 +100,29 @@ cd AI-extension
 - 页面右键可切换暗色/明亮模式、增删当前站点黑名单，或打开 Darkling 设置面板。
 - 暗色模式默认关闭，修改后立即生效。
 
+#### 云端同步
+
+- 在设置页“云端同步”中开启。配置通过浏览器账号的 `chrome.storage.sync` 同步，不需要项目自有服务器。
+- 同步内容：翻译与字幕设置、术语表、站点规则、书签整理设置、暗色模式开关与黑名单。翻译缓存、会话标识和整理记录属于本机运行数据，不会同步。
+- API Key 默认一起上传；关闭“同时同步 API Key”后，密钥不会进入云端，取回配置时保留本机已有的密钥。
+- 冲突按写入时间处理：较新的一方生效，被替换的本机配置会留一份备份在本地。
+- 云端同步默认关闭；关闭后云端已有的副本不会被删除。
+
+#### 版本更新
+
+- 设置页「版本更新」可查看当前版本、立即检查、下载新版本或忽略某个版本。默认每 6 小时在后台检查一次，可在同一页关闭。
+- 检查读取本仓库的 GitHub Releases，只认带有 `AI-extension-vX.Y.Z.zip` 附件的正式发布；草稿、预发布和没有该附件的发布会被跳过。
+- 发现新版本会弹一次系统通知，同一个版本不会重复提醒；点「忽略这个版本」后，只有更新的版本才会再提醒。
+- 下载完成后会自动比对发布声明的 SHA-256。不一致会放弃本次下载，不保存文件；发布未提供校验值时照常下载，但会明确说明没有做比对。
+- **安装这一步无法自动完成**：以「加载已解压」方式安装的扩展只能从扩展管理页替换。下载后需要解压，并在 `edge://extensions` 或 `chrome://extensions` 点「加载已解压的扩展程序」选择解压后的文件夹。
+- 关闭自动检查后，扩展不会再联网查询版本，「立即检查」按钮也不会。
+
 ### 模型与数据
 
-扩展设置、模型配置、API Key、翻译缓存和书签整理设置保存在 `chrome.storage.local`。
+扩展设置、模型配置、API Key、翻译缓存和书签整理设置保存在 `chrome.storage.local`；开启云端同步后，配置会另存一份到 `chrome.storage.sync`。
 
 - API Key 由浏览器扩展本地存储保存，并未使用项目自有服务器代为保管。
+- 开启云端同步并选择同步 API Key 后，密钥会存放在浏览器账号的同步存储中；不需要时可关闭该选项并重新同步。
 - 翻译文本、网页正文、字幕或书签页面上下文只会发送到你配置的模型端点。
 - 由于默认开启整页自动翻译，页面文本可能在未手动点击翻译时被发送；可在“站点规则”中关闭。
 - 建议让模型端点保持在本机，或只使用你信任的云端服务。
@@ -112,11 +132,12 @@ cd AI-extension
 | 权限 | 用途 |
 | --- | --- |
 | `<all_urls>` | 注入划词/整页翻译与字幕脚本、读取当前页正文、在后台标签页检查书签页面 |
-| `storage` | 保存设置、模型列表、缓存和整理状态 |
+| `storage` | 保存设置、模型列表、缓存和整理状态；开启云端同步后通过浏览器账号同步配置 |
 | `bookmarks` | 读取、移动、重命名和去重书签 |
 | `scripting` | 在已有标签页按需注入脚本 |
 | `contextMenus` | 提供翻译、摘要和暗色模式右键菜单 |
 | `alarms` | 定时执行书签去重 |
+| `downloads` | 把新版本安装包保存到下载文件夹 |
 | `notifications` | 在页面无法响应时提示原因 |
 | `clipboardWrite` | 复制译文或摘要 |
 
@@ -134,6 +155,8 @@ background-loader.js   扩展 Service Worker 入口
 translate/             翻译、字幕、摘要、设置页与模型路由
 bookmarks/             书签分类、页面检查、去重和自动整理
 darkling/              Darkling 暗色模式引擎
+sync/                  云端配置同步：规则、Service Worker 控制器与测试
+update/                版本更新：规则、Service Worker 控制器与测试
 _locales/              扩展本地化文案
 images/                扩展图标
 ```
@@ -141,7 +164,7 @@ images/                扩展图标
 运行测试：
 
 ```bash
-node --test --test-concurrency=1 bookmarks/tests/classifier.test.js bookmarks/tests/page-inspector.test.js bookmarks/tests/worker-automation.test.js bookmarks/tests/browser-port-recovery.test.js bookmarks/tests/browser-render.test.js darkling/tests/dark-mode-regression.test.js translate/tests/page-format.e2e.test.js
+node --test --test-concurrency=1 bookmarks/tests/classifier.test.js bookmarks/tests/page-inspector.test.js bookmarks/tests/worker-automation.test.js bookmarks/tests/browser-port-recovery.test.js bookmarks/tests/browser-render.test.js darkling/tests/dark-mode-regression.test.js translate/tests/engine-stream.test.js translate/tests/page-format.e2e.test.js translate/tests/summary.e2e.test.js sync/tests/config-sync.test.js sync/tests/sync-service.test.js sync/tests/sync.e2e.test.js update/tests/update-rules.test.js update/tests/update-service.test.js update/tests/update.e2e.test.js
 ```
 
 其中浏览器渲染测试需要本机安装 Microsoft Edge；未安装时相关用例会自动跳过。设置页 UI 测试 `translate/tests/options.subtitle-model.e2e.test.mjs` 还需要单独安装 `jsdom`。
@@ -169,6 +192,8 @@ AI-extension is a directly loadable Manifest V3 browser extension that combines 
 - **Page summaries**: Extracts the article from the current page and generates a structured summary from the context menu.
 - **Bookmark organization**: Inspects pages as rendered before asking the model to classify them. Supports existing bookmark-bar folders, title simplification, duplicate detection, per-run instructions, and a preview before any change. Automatic organization is off by default.
 - **Dark mode**: Includes the Darkling engine with context-menu controls, a site blacklist, and the `Alt+Shift+D` shortcut. It is off by default.
+- **Cloud sync**: Keeps settings in the browser account so another machine or a reinstall picks them up automatically. API keys can be left out. It is off by default.
+- **Automatic updates**: Checks GitHub Releases on a timer, announces a newer version once, downloads it, and verifies its SHA-256. It is on by default.
 
 ### Quick Start
 
@@ -237,11 +262,29 @@ On the **Bookmarks** page:
 - The page context menu can switch dark/light mode, add or remove the current site from the blacklist, or open the Darkling panel.
 - Dark mode is off by default, and changes apply immediately.
 
+#### Cloud Sync
+
+- Turn it on under **Cloud sync** in Settings. Configuration travels through the browser account's `chrome.storage.sync`; there is no project-owned server.
+- What travels: translation and subtitle settings, the glossary, site rules, bookmark settings, and the dark-mode switch with its blacklist. Translation caches, session identifiers, and run history are machine-local and never sync.
+- API keys are uploaded by default. With **Also sync API keys** off, keys never reach the cloud, and a configuration pulled from the cloud keeps the keys this machine already has.
+- Conflicts are settled by write time: the newer side wins, and the local copy it replaced is kept as a local backup.
+- Cloud sync is off by default, and turning it off leaves the copy already in the cloud alone.
+
+#### Version Updates
+
+- **Version updates** in Settings shows the installed version and offers check, download, and dismiss. A background check runs every 6 hours and can be turned off on the same page.
+- The check reads this repository's GitHub Releases and only accepts a published release carrying an `AI-extension-vX.Y.Z.zip` asset. Drafts, prereleases, and releases without that asset are skipped.
+- A newer version produces one system notification; the same version is never announced twice, and after **Dismiss this version** only a still newer one is announced.
+- The download is compared against the SHA-256 the release declares. A mismatch abandons the download and saves nothing; a release without a digest is downloaded and reported as not verified rather than as verified.
+- **Installing cannot be automated**: an extension installed as an unpacked folder is only replaced from the extension page. After the download, unzip it and use **Load unpacked** in `edge://extensions` or `chrome://extensions` to pick the unzipped folder.
+- With automatic checks off, the extension makes no request for version information at all, including from the manual button.
+
 ### Models and Data
 
-Settings, model definitions, API keys, translation cache, and bookmark settings are stored in `chrome.storage.local`.
+Settings, model definitions, API keys, translation cache, and bookmark settings are stored in `chrome.storage.local`; with cloud sync on, the configuration is also written to `chrome.storage.sync`.
 
 - API keys are stored by the browser extension itself; there is no project-owned server holding them.
+- With cloud sync on and API keys included, the keys are stored in the browser account's sync storage. Turn that option off and sync again if they should not be there.
 - Translated text, page content, subtitles, or bookmark page context are sent only to the model endpoint you configure.
 - Because whole-page auto-translation is on by default, page text may be sent without an explicit click. Turn it off under **Site rules** if that is not desired.
 - Prefer a local model endpoint, or use only cloud services you trust.
@@ -251,11 +294,12 @@ Settings, model definitions, API keys, translation cache, and bookmark settings 
 | Permission | Purpose |
 | --- | --- |
 | `<all_urls>` | Inject selection/page translation and subtitle scripts, read article text, and inspect pages in background tabs for bookmark classification |
-| `storage` | Persist settings, models, caches, and organization state |
+| `storage` | Persist settings, models, caches, and organization state; with cloud sync on, carry the configuration through the browser account |
 | `bookmarks` | Read, move, rename, and deduplicate bookmarks |
 | `scripting` | Inject scripts into existing tabs on demand |
 | `contextMenus` | Provide translation, summary, and dark-mode menu entries |
 | `alarms` | Run scheduled bookmark deduplication |
+| `downloads` | Save a new release archive into the downloads folder |
 | `notifications` | Explain why a page could not respond |
 | `clipboardWrite` | Copy translations or summaries |
 
@@ -273,6 +317,8 @@ background-loader.js   Extension service-worker entry point
 translate/             Translation, subtitles, summaries, settings, and model routing
 bookmarks/             Bookmark classification, page inspection, deduplication, and automation
 darkling/              Darkling dark-mode engine
+sync/                  Cloud configuration sync: rules, service-worker controller, and tests
+update/                Version updates: rules, service-worker controller, and tests
 _locales/              Extension localization
 images/                Extension icons
 ```
@@ -280,7 +326,7 @@ images/                Extension icons
 Run the tests:
 
 ```bash
-node --test --test-concurrency=1 bookmarks/tests/classifier.test.js bookmarks/tests/page-inspector.test.js bookmarks/tests/worker-automation.test.js bookmarks/tests/browser-port-recovery.test.js bookmarks/tests/browser-render.test.js darkling/tests/dark-mode-regression.test.js translate/tests/page-format.e2e.test.js
+node --test --test-concurrency=1 bookmarks/tests/classifier.test.js bookmarks/tests/page-inspector.test.js bookmarks/tests/worker-automation.test.js bookmarks/tests/browser-port-recovery.test.js bookmarks/tests/browser-render.test.js darkling/tests/dark-mode-regression.test.js translate/tests/engine-stream.test.js translate/tests/page-format.e2e.test.js translate/tests/summary.e2e.test.js sync/tests/config-sync.test.js sync/tests/sync-service.test.js sync/tests/sync.e2e.test.js update/tests/update-rules.test.js update/tests/update-service.test.js update/tests/update.e2e.test.js
 ```
 
 The browser-rendering tests require Microsoft Edge and skip automatically when it is unavailable. The settings UI test at `translate/tests/options.subtitle-model.e2e.test.mjs` additionally requires `jsdom` to be installed separately.
@@ -290,4 +336,5 @@ The browser-rendering tests require Microsoft Edge and skip automatically when i
 - The interface is currently Chinese-first; the code and documentation include English explanations.
 - No model is bundled. A local service or cloud API must be configured.
 - Automatic bookmark organization changes browser data, so it is off by default. Review its behavior before leaving it enabled.
+- Cloud sync is off by default. Turning it off leaves the copy already in the cloud untouched; remove it from the browser account if it should not stay there.
 - Support for players, dynamically rendered sites, and login walls varies. Bookmark classification skips pages whose content cannot be read instead of guessing.
