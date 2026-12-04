@@ -95,6 +95,7 @@ body {
 [data-icon="grip"] { -webkit-mask-image: url("icons/grip.svg"); mask-image: url("icons/grip.svg"); }
 [data-icon="moon"] { -webkit-mask-image: url("icons/moon.svg"); mask-image: url("icons/moon.svg"); }
 [data-icon="cloud"] { -webkit-mask-image: url("icons/cloud.svg"); mask-image: url("icons/cloud.svg"); }
+[data-icon="download"] { -webkit-mask-image: url("icons/download.svg"); mask-image: url("icons/download.svg"); }
 
 .cards { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 
@@ -304,6 +305,20 @@ input:focus, select:focus { outline: 1px solid var(--border-2); }
 
 .sync-status { margin: 12px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--dim); }
 .sync-status li { padding: 3px 0; }
+
+.update-notes {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow: auto;
+}
 
 .grid-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .grid-table th {

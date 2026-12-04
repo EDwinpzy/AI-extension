@@ -1136,6 +1136,127 @@ chrome.storage.onChanged.addListener((changes, area) => {
   repaintFromStorage().catch(() => {});
 });
 
+/* ------------------------------------------------------------- updates */
+
+/*
+ * The release check runs in the service worker, so everything here is a
+ * message. The page never contacts GitHub itself.
+ */
+
+let updateRelease = null;
+
+function showUpdateResult(text, bad) {
+  const result = $('updateResult');
+  result.hidden = false;
+  result.textContent = text;
+  result.classList.toggle('bad', Boolean(bad));
+}
+
+function renderUpdateStatus(lines) {
+  const list = $('updateStatus');
+  list.textContent = '';
+  (lines || []).forEach((line) => {
+    const item = document.createElement('li');
+    item.textContent = line;
+    list.appendChild(item);
+  });
+}
+
+function renderUpdateNotes(notes) {
+  const box = $('updateNotes');
+  const text = String(notes || '').trim();
+  box.hidden = !text;
+  box.textContent = text;
+}
+
+function paintUpdateActions(release, localVersion) {
+  const available = Boolean(release && release.downloadUrl && isNewerVersion(release.version, localVersion));
+  $('updateDownload').hidden = !available;
+  $('updateDismiss').hidden = !available;
+}
+
+async function renderUpdate() {
+  const reply = await send({ type: 'update:status' }).catch(() => null);
+  if (!reply || !reply.state) {
+    $('updateCurrent').textContent = '—';
+    renderUpdateStatus([]);
+    return;
+  }
+  $('updateCurrent').textContent = reply.localVersion || '—';
+  paintSwitch('updateEnabled', reply.state.enabled);
+  renderUpdateStatus(reply.lines);
+}
+
+function updateReplyText(reply) {
+  if (!reply) return '更新服务没有响应';
+  if (reply.ok === false) return reply.error || '检查失败';
+  if (reply.action === 'off') return '自动检查已关闭';
+  if (reply.action === 'notify') return '发现新版本 ' + reply.release.version;
+  if (reply.action === 'silent') return '这个版本已经提醒过了';
+  if (reply.action === 'none') return reply.reason === 'current' ? '已经是最新版本' : '没有查到可用的发布';
+  return '检查完成';
+}
+
+$('updateEnabled').addEventListener('click', async () => {
+  const next = !$('updateEnabled').classList.contains('on');
+  paintSwitch('updateEnabled', next);
+  const reply = await send({ type: 'update:set-enabled', enabled: next }).catch(() => null);
+  if (!reply || reply.ok === false) {
+    showUpdateResult((reply && reply.error) || '无法切换自动检查', true);
+  } else {
+    showUpdateResult(next ? '已开启自动检查' : '已关闭自动检查，扩展不会再联网查询版本');
+  }
+  await renderUpdate();
+});
+
+$('updateCheck').addEventListener('click', async () => {
+  const button = $('updateCheck');
+  button.disabled = true;
+  button.textContent = '检查中…';
+  const reply = await send({ type: 'update:check' }).catch(() => null);
+  button.disabled = false;
+  button.textContent = '立即检查';
+  showUpdateResult(updateReplyText(reply), !reply || reply.ok === false);
+  if (reply && reply.release) {
+    updateRelease = reply.release;
+    paintUpdateActions(reply.release, reply.localVersion);
+    renderUpdateNotes(reply.release.notes);
+  }
+  await renderUpdate();
+});
+
+$('updateDownload').addEventListener('click', async () => {
+  if (!updateRelease) return;
+  const button = $('updateDownload');
+  button.disabled = true;
+  button.textContent = '下载中…';
+  const reply = await send({ type: 'update:download', release: updateRelease }).catch(() => null);
+  button.disabled = false;
+  button.textContent = '下载新版本';
+  if (!reply || reply.ok === false) {
+    showUpdateResult((reply && reply.error) || '下载失败', true);
+    return;
+  }
+  /* What was verified is stated rather than implied: a release without a
+   * digest is downloaded, but nothing was compared against anything. */
+  showUpdateResult(
+    (reply.verified ? '已下载并通过校验：' : '已下载（发布未提供校验值，未做比对）：') +
+      reply.assetName +
+      '\n\n' +
+      reply.nextStep
+  );
+});
+
+$('updateDismiss').addEventListener('click', async () => {
+  if (!updateRelease) return;
+  await send({ type: 'update:dismiss', version: updateRelease.version }).catch(() => null);
+  updateRelease = null;
+  paintUpdateActions(null, '');
+  renderUpdateNotes('');
+  showUpdateResult('已忽略这个版本，有更新的版本时会再提醒');
+  await renderUpdate();
+});
+
 /* ------------------------------------------------------------------ init */
 
 async function init() {
@@ -1147,6 +1268,7 @@ async function init() {
   renderSiteList('blockedSites', 'blockedSiteCount', 'blockedSites');
   renderDarkling();
   renderSync();
+  renderUpdate();
 }
 
 init().catch((error) => {

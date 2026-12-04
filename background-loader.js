@@ -32,5 +32,8 @@ importScripts(
   /* Last: it watches what the modules above write, and tells them to pick up
    * a configuration that arrived from another device. */
   'sync/config-sync.js',
-  'sync/sync-service.js'
+  'sync/sync-service.js',
+  /* Checks the release list on a timer and downloads a newer archive. */
+  'update/update-rules.js',
+  'update/update-service.js'
 );
