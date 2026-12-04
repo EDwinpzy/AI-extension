@@ -214,9 +214,12 @@ test('a newer release is found, offered and downloaded in a real browser', {
     assert.equal(reply.ok, true, 'the release list could not be read: ' + JSON.stringify(reply));
     assert.equal(reply.localVersion, '1.2.0');
     assert.ok(reply.release, 'no release with a packaged asset was found');
-    assert.equal(reply.release.assetName, 'AI-extension-v1.0.17.zip');
+    /* The asset name follows the tag, so it is checked against the release the
+     * check actually found rather than against a version written down here:
+     * publishing a new release must not turn this into a failing test. */
+    assert.equal(reply.release.assetName, 'AI-extension-' + reply.release.version + '.zip');
     assert.match(reply.release.digest, /^[0-9a-f]{64}$/, 'the release carries no usable digest');
-    /* The published release is older than what is installed, so nothing is
+    /* The newest published release is what is installed, so nothing is
      * announced - which is the honest answer for this repository today. */
     assert.equal(reply.action, 'none');
     assert.equal(reply.reason, 'current');
@@ -246,18 +249,21 @@ test('a newer release is found, offered and downloaded in a real browser', {
     assert.equal(panel.downloadHidden, true, 'a download was offered for an older release');
     assert.match(panel.result || '', /已经是最新版本/, 'panel state: ' + JSON.stringify(panel));
 
-    /* A newer release does get offered: the same pipeline, with a payload
-     * that is newer than the installed version. */
+    /* A newer release does get offered: the same pipeline, with the release
+     * the check really found, announced as a version that is newer than the
+     * installed one. The archive and its digest are the real published ones,
+     * so the download below is a real download and a real verification. */
+    const published = reply.release;
     const newerRelease = {
       version: 'v9.9.9',
       name: 'v9.9.9 - test',
       notes: '## 更新内容\n\n- 测试第一条\n- 测试第二条',
       publishedAt: '',
       pageUrl: '',
-      downloadUrl: 'https://github.com/EDwinpzy/AI-extension/releases/download/v1.0.17/AI-extension-v1.0.17.zip',
-      assetName: 'AI-extension-v1.0.17.zip',
-      size: 708619,
-      digest: 'c6289f262a29dd0210cb1b5c70167e8e81ba031eb8032d05bd094c238ae3c17b',
+      downloadUrl: published.downloadUrl,
+      assetName: published.assetName,
+      size: 0,
+      digest: published.digest,
     };
     const offered = await worker.run(`(async () => {
       const stored = await chrome.storage.local.get('updateState');
@@ -270,7 +276,7 @@ test('a newer release is found, offered and downloaded in a real browser', {
     assert.equal(offered.decision.action, 'notify');
     assert.equal(offered.ok, true, 'the real release archive could not be downloaded: ' + offered.error);
     assert.equal(offered.verified, true, 'the downloaded archive did not match the published digest');
-    assert.equal(offered.bytes, 708619);
+    assert.ok(offered.bytes > 0, 'the downloaded archive is empty');
     assert.match(offered.nextStep, /加载已解压/);
   } finally {
     if (options) options.close();
