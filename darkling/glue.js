@@ -22,6 +22,7 @@ const CODEX_MENU = {
   selection: 'translate-selection',
   page: 'translate-page',
   summary: 'translate-summary',
+  translateBlacklist: 'translate-blacklist',
   settings: 'extension-settings',
   darkToggle: 'darkling-toggle',
   darkBlacklist: 'darkling-blacklist',
@@ -56,8 +57,18 @@ async function refreshContextMenus() {
   const translated = Boolean(
     tab && typeof isPageTranslated === 'function' && isPageTranslated(tab.id)
   );
+  const translateBlacklisted = Boolean(
+    tab &&
+      tab.url &&
+      typeof self.__translateIsBlockedSite === 'function' &&
+      (await self.__translateIsBlockedSite(tab.url))
+  );
 
   updateMenuTitle(CODEX_MENU.page, translated ? '还原翻译' : '翻译网页');
+  updateMenuTitle(
+    CODEX_MENU.translateBlacklist,
+    translateBlacklisted ? '移除翻译黑名单' : '添加翻译黑名单'
+  );
   updateMenuTitle(CODEX_MENU.darkToggle, enabled ? '切换明亮模式' : '切换暗黑模式');
   updateMenuTitle(CODEX_MENU.darkBlacklist, blacklisted ? '移除暗黑模式黑名单' : '添加暗黑模式黑名单');
 }
@@ -97,6 +108,11 @@ function installContextMenus(force) {
     createMenu({
       id: CODEX_MENU.summary,
       title: '总结全文',
+      contexts: ['page'],
+    });
+    createMenu({
+      id: CODEX_MENU.translateBlacklist,
+      title: '添加翻译黑名单',
       contexts: ['page'],
     });
     createMenu({

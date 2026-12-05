@@ -1898,8 +1898,57 @@ const TRANSLATE_MENU = {
   SELECTION: 'translate-selection',
   PAGE: 'translate-page',
   SUMMARY: 'translate-summary',
+  BLACKLIST: 'translate-blacklist',
   SETTINGS: 'extension-settings',
 };
+
+/*
+ * The right-click blacklist writes the same translateSettings.blockedSites the
+ * settings page edits, so a site excluded here stops auto-translation at once
+ * and shows up as a chip in the options page.
+ */
+async function translateBlockedSites() {
+  try {
+    const bag = await chrome.storage.local.get(TRANSLATE_SETTINGS_KEY);
+    const settings = bag && bag[TRANSLATE_SETTINGS_KEY];
+    const list = settings && Array.isArray(settings.blockedSites) ? settings.blockedSites : [];
+    return list;
+  } catch (error) {
+    return [];
+  }
+}
+
+function siteHost(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.hostname.toLowerCase();
+  } catch (error) {
+    return '';
+  }
+}
+
+async function isTranslateBlockedSite(url) {
+  const host = siteHost(url);
+  if (!host) return false;
+  return hostMatches(host, await translateBlockedSites());
+}
+
+/* Returns true when the site is now blocked. */
+async function toggleTranslateBlockedSite(url) {
+  const host = siteHost(url);
+  if (!host) return false;
+  const list = await translateBlockedSites();
+  const blocked = hostMatches(host, list);
+  const next = blocked
+    ? list.filter((pattern) => !hostMatches(host, [pattern]))
+    : list.concat(host);
+  await writeTranslateSettings({ blockedSites: next });
+  return !blocked;
+}
+
+self.__translateIsBlockedSite = isTranslateBlockedSite;
+self.__translateToggleBlockedSite = toggleTranslateBlockedSite;
 
 const translatedTabs = new Set();
 
@@ -2153,6 +2202,17 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   }
   if (info.menuItemId === TRANSLATE_MENU.SUMMARY) {
     summarizeIntoPanel(tab);
+    return;
+  }
+  if (info.menuItemId === TRANSLATE_MENU.BLACKLIST) {
+    toggleTranslateBlockedSite(tab.url)
+      .then((blocked) => {
+        // Blacklisting a page that is already translated should undo it now,
+        // not leave the page half-translated until the next reload.
+        if (blocked) sendToPage(tab, { type: 'translate:restore-page' }, '还原翻译');
+        if (typeof refreshContextMenus === 'function') refreshContextMenus();
+      })
+      .catch(() => {});
     return;
   }
   if (info.menuItemId === TRANSLATE_MENU.SELECTION) {
