@@ -93,6 +93,17 @@ function startFixtureServer() {
     ['Second line', '第二行'],
     ['Hello world today', '你好 世界 今天'],
     ['Line one Line two', '第一行 第二行'],
+    ['Token Plan Personal Lite', 'Token 套餐 个人版 精简'],
+    ['From ¥39/mo', '¥39/月起'],
+    ['Lite metered by 5-hour and 7-day credit windows; discount per official rules.',
+      '精简档按 5 小时和 7 天积分窗口计量；折扣以官方实时规则为准。'],
+    /*
+     * The whole-card sentence only appears when the card is treated as one
+     * unit - the misplacement this fixture guards against. Its translation is
+     * deliberately long, so writing it into the nowrap title widens the card.
+     */
+    ['Token Plan Personal Lite From ¥39/mo Lite metered by 5-hour and 7-day credit windows; discount per official rules.',
+      'Token 套餐 个人版 精简 每月 39 元起，按 5 小时和 7 天积分窗口计量，折扣与活动价格以官方实时规则为准，版本或预览结束后可能调整或下线。'],
   ]);
   const server = http.createServer(async (request, response) => {
     if (request.method === 'POST' && request.url === '/v1/chat/completions') {
@@ -187,6 +198,49 @@ function startFixtureServer() {
 <html lang="en">
 <head><meta charset="utf-8"><title>Long fixture</title></head>
 <body>${paragraphs}</body>
+</html>`);
+      return;
+    }
+
+    if (request.url === '/cards') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      response.end(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Card fixture</title>
+<style>
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; color: #202829; }
+  table { border-collapse: collapse; width: 900px; table-layout: fixed; }
+  td { padding: 16px; vertical-align: top; }
+  .plan { width: 560px; }
+  .grid { display: grid; gap: 8px; }
+  .card { display: block; min-width: auto; padding: 12px; border-radius: 8px;
+          background: #f7f9f9; text-decoration: none; color: #202829; }
+  .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+          font-weight: 700; }
+  .price { margin-left: 6px; font-weight: 700; color: #2f7a4b; }
+  .desc { display: block; margin-top: 4px; font-size: 12px; color: #5a6061; }
+  .right { width: 300px; }
+</style>
+</head>
+<body>
+  <table>
+    <tr>
+      <td class="plan">
+        <div class="grid" id="grid">
+          <a class="card" id="card" href="#">
+            <span class="name" id="name">Token Plan Personal Lite</span>
+            <span class="price" id="price">From ¥39/mo</span>
+            <span class="desc" id="desc">Lite metered by 5-hour and 7-day credit windows; discount per official rules.</span>
+          </a>
+        </div>
+      </td>
+      <td class="right" id="right">
+        <strong>3 coverage items</strong>
+        <div>GLM-5, Kimi K2.5, MiniMax M2.5</div>
+      </td>
+    </tr>
+  </table>
+</body>
 </html>`);
       return;
     }
@@ -585,6 +639,123 @@ test('page translation keeps original spaces and line breaks', {
       true,
       'scrolling did not translate the next batch: ' + JSON.stringify(afterValue)
     );
+
+    /*
+     * A plan card is a stack of separate boxes, not one sentence. Sending it
+     * as one unit wrote the whole translation into the nowrap title, which
+     * widened the card past its column and covered the next cell.
+     */
+    const cardsUrl = fixture.baseUrl + '/cards';
+    /* The bilingual pass above changed the shared setting; the card fixture is
+     * about replace mode, which is where the nowrap title used to widen. */
+    await worker.send('Runtime.evaluate', {
+      expression: `(async () => {
+        const bag = await chrome.storage.local.get('translateSettings');
+        bag.translateSettings.displayMode = 'replace';
+        await chrome.storage.local.set({ translateSettings: bag.translateSettings });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return { ok: true };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    await browser.send('Target.createTarget', { url: cardsUrl });
+    let cardsTarget = null;
+    const cardsDeadline = Date.now() + 15000;
+    while (Date.now() < cardsDeadline && !cardsTarget) {
+      const targets = await waitForJson('http://127.0.0.1:' + debugPort + '/json/list', 2000);
+      cardsTarget = targets.find((target) => target.type === 'page' && target.url === cardsUrl);
+      if (!cardsTarget) await wait(150);
+    }
+    assert.ok(cardsTarget, 'card fixture page did not open');
+
+    const cardsPage = await new CdpClient(cardsTarget.webSocketDebuggerUrl).open();
+    await cardsPage.send('Runtime.enable');
+    const cardsValue = await cardsPage.send('Runtime.evaluate', {
+      expression: `(async () => {
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const deadline = Date.now() + 20000;
+        const name = document.getElementById('name');
+        while (Date.now() < deadline) {
+          if (
+            name.textContent.includes('精简') &&
+            document.getElementById('price').textContent.includes('39') &&
+            document.getElementById('desc').textContent.includes('积分')
+          ) break;
+          await sleep(100);
+        }
+        const card = document.getElementById('card');
+        const grid = document.getElementById('grid');
+        const right = document.getElementById('right');
+        const desc = document.getElementById('desc');
+        const price = document.getElementById('price');
+        return {
+          name: name.textContent,
+          price: price.textContent,
+          desc: desc.textContent,
+          cardWidth: card.getBoundingClientRect().width,
+          cardScrollWidth: card.scrollWidth,
+          gridWidth: grid.getBoundingClientRect().width,
+          rightLeft: right.getBoundingClientRect().left,
+          cardRight: card.getBoundingClientRect().right,
+          cardText: card.textContent,
+        };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (cardsValue.exceptionDetails) {
+      throw new Error(cardsValue.exceptionDetails.text || 'card fixture evaluation failed');
+    }
+    const cardState = cardsValue.result.value;
+    assert.ok(cardState.name.includes('精简'), 'card title was not translated');
+    assert.ok(cardState.price.includes('39'), 'card price was not translated');
+    assert.ok(cardState.desc.includes('积分'), 'card description was not translated');
+    assert.ok(
+      cardState.cardText.length < 160,
+      'card was translated as one sentence instead of separate boxes: ' + cardState.cardText
+    );
+    assert.ok(
+      Math.abs(cardState.cardWidth - cardState.gridWidth) <= 1,
+      'translated card no longer matches its column: ' + JSON.stringify(cardState)
+    );
+    assert.ok(
+      cardState.cardScrollWidth <= cardState.gridWidth + 1,
+      'translated card overflows its column: ' + JSON.stringify(cardState)
+    );
+    assert.ok(
+      cardState.cardRight <= cardState.rightLeft,
+      'translated card covers the next cell: ' + JSON.stringify(cardState)
+    );
+
+    await worker.send('Runtime.evaluate', {
+      expression: `(async () => {
+        const tabs = await chrome.tabs.query({});
+        const tab = tabs.find((item) => item.url === ${JSON.stringify(cardsUrl)});
+        if (!tab) throw new Error('card fixture tab not found');
+        await chrome.tabs.sendMessage(tab.id, { type: 'translate:restore-page' });
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return { ok: true };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const cardOriginal = await cardsPage.send('Runtime.evaluate', {
+      expression: `(() => ({
+        name: document.getElementById('name').textContent,
+        price: document.getElementById('price').textContent,
+        desc: document.getElementById('desc').textContent,
+        marked: document.querySelectorAll('[data-codex-translated]').length,
+      }))()`,
+      returnByValue: true,
+    });
+    assert.deepEqual(cardOriginal.result.value, {
+      name: 'Token Plan Personal Lite',
+      price: 'From ¥39/mo',
+      desc: 'Lite metered by 5-hour and 7-day credit windows; discount per official rules.',
+      marked: 0,
+    });
+    cardsPage.close();
   } finally {
     if (browser) {
       try { await browser.send('Browser.close'); } catch (error) {}

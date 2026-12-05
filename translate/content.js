@@ -704,6 +704,52 @@
     return count;
   }
 
+  /* A box that lays itself out on its own line, rather than flowing inside a
+   * sentence like <b> or <i>. */
+  function separateBox(child) {
+    let style = null;
+    try {
+      style = getComputedStyle(child);
+    } catch (error) {
+      return false;
+    }
+    if (!style) return false;
+    if (style.display && style.display !== 'inline') return true;
+    return style.textOverflow === 'ellipsis' && style.overflowX !== 'visible';
+  }
+
+  function multiPartInline(element) {
+    if (hasOwnText(element)) return false;
+    let count = 0;
+    let boxes = 0;
+    for (const child of element.children) {
+      if (child.tagName === 'BR') continue;
+      if (!String(child.textContent || '').trim()) continue;
+      count++;
+      if (separateBox(child)) boxes++;
+    }
+    return count >= 2 && boxes >= 1;
+  }
+
+  /*
+   * A card is often one inline child holding several stacked boxes: a title,
+   * a price, a description. The card's text is not one sentence, and writing
+   * the whole translation into the first box makes a nowrap/truncate label
+   * push the card past its column. Such a child is split into its own boxes.
+   */
+  function splitsIntoInlineUnits(element) {
+    if (hasOwnText(element)) return false;
+    const count = inlineTextChildren(element);
+    if (count >= 2) return true;
+    if (count !== 1) return false;
+    for (const child of element.childNodes) {
+      if (child.nodeType !== 1 || !INLINE_UNITS.has(child.tagName)) continue;
+      if (!String(child.textContent || '').trim()) continue;
+      return multiPartInline(child);
+    }
+    return false;
+  }
+
   /*
    * A <br> is a real line break in the page's formatting. Translating the
    * whole block as one unit puts the result in the first text run and leaves
@@ -823,7 +869,7 @@
        * the others, which is exactly the misplacement this avoids: each child
        * becomes a unit of its own instead.
        */
-      if (!hasOwnText(block) && inlineTextChildren(block) >= 2) containers.add(block);
+      if (splitsIntoInlineUnits(block)) containers.add(block);
       let parent = block.parentElement;
       while (parent && parent !== document.body) {
         containers.add(parent);
@@ -834,34 +880,48 @@
     const units = candidates.filter((candidate) => !containers.has(candidate.element));
     for (const container of containers) {
       if (units.length >= MAX_UNITS) break;
-      for (const child of container.childNodes) {
-        if (child.nodeType === 3) {
-          // The container's own text, outside every block child. Scoped to this
-          // one text node, so the children keep theirs.
-          if (runTranslated(child)) continue;
-          const run = String(child.nodeValue || '').replace(/\s+/g, ' ').trim();
-          if (run.length < 2) continue;
-          units.push({
-            element: container,
-            nodes: [child],
-            original: [child.nodeValue],
-            text: run,
-            noMark: true,
-          });
-          continue;
-        }
-        if (child.nodeType !== 1) continue;
-        if (!INLINE_UNITS.has(child.tagName)) continue;
-        if (child.isContentEditable) continue;
-        if (staleMark(child)) continue;
-        if (hasVideo && insideCaptionLayer(child)) continue;
-        const text = ownText(child);
-        if (text.length < 2 || text.length > UNIT_MAX_CHARS) continue;
-        units.push({ element: child, text });
-      }
+      collectContainerUnits(container, units, hasVideo, 0);
     }
 
     return units.slice(0, MAX_UNITS);
+  }
+
+  /*
+   * One level of a container: its own loose text runs, plus its inline
+   * children. A child that is itself a stack of boxes is opened up instead of
+   * being sent as one sentence.
+   */
+  function collectContainerUnits(container, units, hasVideo, depth) {
+    for (const child of container.childNodes) {
+      if (units.length >= MAX_UNITS) return;
+      if (child.nodeType === 3) {
+        // The container's own text, outside every block child. Scoped to this
+        // one text node, so the children keep theirs.
+        if (runTranslated(child)) continue;
+        const run = String(child.nodeValue || '').replace(/\s+/g, ' ').trim();
+        if (run.length < 2) continue;
+        units.push({
+          element: container,
+          nodes: [child],
+          original: [child.nodeValue],
+          text: run,
+          noMark: true,
+        });
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      if (!INLINE_UNITS.has(child.tagName)) continue;
+      if (child.isContentEditable) continue;
+      if (staleMark(child)) continue;
+      if (hasVideo && insideCaptionLayer(child)) continue;
+      if (depth < 3 && splitsIntoInlineUnits(child)) {
+        collectContainerUnits(child, units, hasVideo, depth + 1);
+        continue;
+      }
+      const text = ownText(child);
+      if (text.length < 2 || text.length > UNIT_MAX_CHARS) continue;
+      units.push({ element: child, text });
+    }
   }
 
   /*
